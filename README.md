@@ -1,6 +1,31 @@
 # Medical-project
 CSCI 4150 project
 
+## Desktop app for Windows
+
+Open `MedicalArrangement.exe` next to your local `config.json`, or run
+`python desktop.py` from the project directory. The executable includes the
+default roster. Put `data/doctors.csv` next to the executable to override it,
+or use `--doctors path/to/roster.csv`.
+
+The chat can suggest a department, offer appointment help and filter the
+schedule after the patient asks to book or accepts the offer. The schedule
+shows available and booked times for the next 14 calendar days. Double-click
+an available time or select it and click **Select time** to open the form.
+Name, age and gender are required. The description is optional. Booking
+details stay in the local `appointments.sqlite3` alongside the executable
+and are separate from the messages sent to OpenAI.
+
+To build the executable on Windows, install PyInstaller in your Python
+environment and run these commands from the project directory.
+
+```powershell
+python -m pip install pyinstaller
+python -m PyInstaller --noconfirm --onefile --windowed --name MedicalArrangement --add-data "${PWD}/data/doctors.csv:data" --distpath . --workpath .desktop-build --specpath .desktop-build desktop.py
+```
+
+## Terminal app
+
 Run `python cli.py` after creating `config.json` from `config.example.json`.
 
 The terminal offers booking after a preliminary assessment. Type `yes` to

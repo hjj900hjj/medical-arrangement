@@ -65,6 +65,20 @@ PROPERTIES = {
 SCHEMA = {'type':'object', 'additionalProperties':False,
           'properties': PROPERTIES, 'required': list(PROPERTIES)}
 
+BOOKING_INSTRUCTIONS = '''
+This interface can display a local appointment schedule. Use "offer" when you
+recommend an appointment and ask whether the patient wants help booking.
+Use "show" when the patient directly asks to book, asks to see appointment
+availability, or agrees to your booking offer. For "show", briefly recommend
+an appropriate department if supported by the conversation, then invite the
+patient to choose an available time in the schedule. Use "none" otherwise.
+Choose a department from the supplied list only when it suits the request,
+or use an empty string. Honor explicit department requests if available.
+For urgent cases always use "none" and an empty department. Never claim to
+know which times are available or that an appointment has been booked. Never
+request a name, age for booking, or gender for booking in the chat.
+'''
+
 
 class LLMError(Exception):
     """A user-facing error that never contains credentials or patient text."""
@@ -91,8 +105,8 @@ def load_config(path=None):
     return {'api_key':key.strip(), 'model':model.strip()}
 
 
-def validate_result(result):
-    if not isinstance(result, dict) or set(result) != set(PROPERTIES):
+def validate_result(result, properties=PROPERTIES):
+    if not isinstance(result, dict) or set(result) != set(properties):
         raise LLMError('The model returned an invalid response. Please try again.')
     if result['action'] not in ('question', 'assessment'):
         raise LLMError('The model returned an unknown action.')
@@ -100,16 +114,29 @@ def validate_result(result):
         raise LLMError('The model returned an empty or invalid reply.')
     if type(result['urgent']) is not bool:
         raise LLMError('The model returned an invalid urgency field.')
+    for field in properties.keys() - PROPERTIES.keys():
+        if result[field] not in properties[field]['enum']:
+            raise LLMError('The model returned an invalid scheduling choice.')
     return result
 
 
-def interview_turn(messages, config, assessment_requested=False):
+def interview_turn(messages, config, assessment_requested=False, *, departments=None):
     control = json.dumps({'assessment_requested':assessment_requested})
+    instructions = PROMPT
+    schema = SCHEMA
+    if departments is not None:
+        instructions += BOOKING_INSTRUCTIONS
+        properties = {
+            **PROPERTIES,
+            'booking': {'type': 'string', 'enum': ['none', 'offer', 'show']},
+            'department': {'type': 'string', 'enum': ['', *departments]},
+        }
+        schema = {**SCHEMA, 'properties': properties, 'required': list(properties)}
     payload = {'model':config['model'], 'store':False,
-               'instructions':PROMPT + '\nApplication state: ' + control,
+               'instructions':instructions + '\nApplication state: ' + control,
                'input':messages,
                'text':{'format':{'type':'json_schema', 'name':'medical_interview',
-                                 'strict':True, 'schema':SCHEMA}}}
+                                 'strict':True, 'schema':schema}}}
     request = Request('https://api.openai.com/v1/responses',
                       data=json.dumps(payload).encode('utf-8'),
                       headers={'Authorization':'Bearer ' + config['api_key'],
@@ -135,4 +162,4 @@ def interview_turn(messages, config, assessment_requested=False):
         result = json.loads(text)
     except (ValueError, TypeError, AttributeError):
         raise LLMError('The model returned an unreadable assessment. Please retry.') from None
-    return validate_result(result)
+    return validate_result(result, schema['properties'])

@@ -86,6 +86,21 @@ class ConversationTests(unittest.TestCase):
         self.assertNotIn('question_limit',payload['instructions'])
         self.assertNotIn('enough_information',payload['text']['format']['schema']['properties'])
 
+    def test_desktop_booking_intent_uses_only_roster_departments(self):
+        result = {**reply(), 'booking': 'show', 'department': 'General Practice'}
+        response = io.StringIO(json.dumps({'status': 'completed', 'output': [
+            {'content': [{'type': 'output_text', 'text': json.dumps(result)}]}
+        ]}))
+        messages = [{'role': 'user', 'content': 'Help me make an appointment'}]
+        with patch('server.urlopen', return_value=response) as api:
+            self.assertEqual(server.interview_turn(
+                messages, self.config, departments=['General Practice']), result)
+        payload = json.loads(api.call_args.args[0].data)
+        properties = payload['text']['format']['schema']['properties']
+        self.assertEqual(properties['department']['enum'], ['', 'General Practice'])
+        with self.assertRaises(server.LLMError):
+            server.validate_result({**result, 'department': 'Unlisted'}, properties)
+
     def test_api_errors_do_not_leak_secrets(self):
         with patch('server.urlopen',side_effect=HTTPError('https://api.openai.com',401,'secret',{},None)):
             with self.assertRaises(server.LLMError) as caught:

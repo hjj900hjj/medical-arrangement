@@ -1,10 +1,12 @@
+import sqlite3
 import tempfile
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from datetime import datetime
 from pathlib import Path
 
-from scheduling import BookingAgent
+from scheduling import BookingAgent, DESKTOP_DAYS, PatientDetails
 
 
 class SchedulingTests(unittest.TestCase):
@@ -34,3 +36,21 @@ class SchedulingTests(unittest.TestCase):
         self.assertCountEqual(results, [1, None])
         reopened_agent = BookingAgent(self.roster, self.database)
         self.assertNotIn(slot, reopened_agent.available_slots('d1', self.now))
+
+    def test_desktop_schedule_marks_bookings_and_persists_details_once(self):
+        entries = self.agent.schedule('d1', self.now, DESKTOP_DAYS)
+        self.assertEqual(len(entries), 7)
+        slot, booked = entries[0]
+        self.assertFalse(booked)
+        patient = PatientDetails(' Test Patient ', 32, 'Prefer not to say', 'Example note')
+        self.assertEqual(self.agent.book(slot, self.now, patient, DESKTOP_DAYS), 1)
+        self.assertIsNone(self.agent.book(slot, self.now, patient, DESKTOP_DAYS))
+        self.assertEqual(self.agent.schedule('d1', self.now, DESKTOP_DAYS)[0], (slot, True))
+        with closing(sqlite3.connect(self.database)) as connection:
+            self.assertEqual(connection.execute('SELECT * FROM appointment_details').fetchall(),
+                             [(1, 'Test Patient', 32, 'Prefer not to say', 'Example note')])
+
+    def test_required_patient_details_are_validated(self):
+        for fields in [('', 32, 'Male'), ('Test', -1, 'Male'), ('Test', 32, '')]:
+            with self.subTest(fields=fields), self.assertRaises(ValueError):
+                PatientDetails(*fields)

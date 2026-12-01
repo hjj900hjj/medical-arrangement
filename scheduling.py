@@ -10,6 +10,26 @@ from datetime import datetime, time, timedelta
 SLOT_LENGTH = timedelta(minutes=30)
 SCHEDULE_DAYS = 21
 PAGE_SIZE = 8
+DESKTOP_DAYS = 14
+GENDERS = ('Female', 'Male', 'Non-binary', 'Another identity', 'Prefer not to say')
+
+
+@dataclass(frozen=True)
+class PatientDetails:
+    name: str
+    age: int
+    gender: str
+    description: str = ''
+
+    def __post_init__(self):
+        if not 1 <= len(self.name.strip()) <= 100:
+            raise ValueError('Enter a name of up to 100 characters.')
+        if type(self.age) is not int or not 0 <= self.age <= 130:
+            raise ValueError('Enter a whole age between 0 and 130.')
+        if self.gender not in GENDERS:
+            raise ValueError('Choose a gender.')
+        if len(self.description) > 500:
+            raise ValueError('Keep the description to 500 characters or fewer.')
 
 
 @dataclass(frozen=True)
@@ -44,6 +64,15 @@ class BookingAgent:
                     UNIQUE (doctor_id, starts_at)
                 )
             ''')
+            connection.execute('''
+                CREATE TABLE IF NOT EXISTS appointment_details (
+                    appointment_id INTEGER PRIMARY KEY REFERENCES appointments(id),
+                    name TEXT NOT NULL,
+                    age INTEGER NOT NULL,
+                    gender TEXT NOT NULL,
+                    description TEXT NOT NULL
+                )
+            ''')
 
     def add_shift(self, row):
         name = (row['name'] or '').strip()
@@ -60,9 +89,9 @@ class BookingAgent:
             raise ValueError(f'Conflicting doctor details for {doctor_id}.')
         doctor[2].append((weekdays, start, end))
 
-    def scheduled_slots(self, doctor_id, now):
+    def scheduled_slots(self, doctor_id, now, days=SCHEDULE_DAYS):
         slots = set()
-        for offset in range(SCHEDULE_DAYS):
+        for offset in range(days):
             day = now.date() + timedelta(days=offset)
             for weekdays, start, end in self.doctors[doctor_id][2]:
                 if day.isoweekday() not in weekdays:
@@ -75,16 +104,19 @@ class BookingAgent:
                     cursor += SLOT_LENGTH
         return sorted(slots, key=lambda slot: slot.start)
 
-    def available_slots(self, doctor_id, now):
+    def schedule(self, doctor_id, now, days=SCHEDULE_DAYS):
         with closing(sqlite3.connect(self.database_path)) as connection:
             booked = {row[0] for row in connection.execute(
                 'SELECT starts_at FROM appointments WHERE doctor_id = ?', (doctor_id,)
             )}
-        return [slot for slot in self.scheduled_slots(doctor_id, now)
-                if slot.timestamp not in booked]
+        return [(slot, slot.timestamp in booked)
+                for slot in self.scheduled_slots(doctor_id, now, days)]
 
-    def book(self, slot, now):
-        if slot not in self.scheduled_slots(slot.doctor_id, now):
+    def available_slots(self, doctor_id, now):
+        return [slot for slot, booked in self.schedule(doctor_id, now) if not booked]
+
+    def book(self, slot, now, patient=None, days=SCHEDULE_DAYS):
+        if slot not in self.scheduled_slots(slot.doctor_id, now, days):
             return None
         with closing(sqlite3.connect(self.database_path)) as connection, connection:
             cursor = connection.execute(
@@ -92,7 +124,16 @@ class BookingAgent:
                 'ON CONFLICT (doctor_id, starts_at) DO NOTHING',
                 (slot.doctor_id, slot.timestamp),
             )
-            return cursor.lastrowid if cursor.rowcount else None
+            if not cursor.rowcount:
+                return None
+            appointment_id = cursor.lastrowid
+            if patient is not None:
+                connection.execute(
+                    'INSERT INTO appointment_details VALUES (?, ?, ?, ?, ?)',
+                    (appointment_id, patient.name.strip(), patient.age, patient.gender,
+                     patient.description.strip()),
+                )
+            return appointment_id
 
     def run(self):
         doctor_ids = list(self.doctors)

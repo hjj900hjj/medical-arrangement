@@ -3,3 +3,6 @@ __pycache__/
 .env
 .cli-owner
 config.json
+.build-tools/
+.desktop-build/
+MedicalArrangement.exe
