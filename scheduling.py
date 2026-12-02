@@ -5,6 +5,7 @@ import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
 from datetime import datetime, time, timedelta
+from pathlib import Path
 
 
 SLOT_LENGTH = timedelta(minutes=30)
@@ -56,6 +57,22 @@ class BookingAgent:
         if not self.doctors:
             raise ValueError('The roster has no doctors.')
         with closing(sqlite3.connect(self.database_path)) as connection, connection:
+            columns = {row[1] for row in connection.execute('PRAGMA table_info(appointments)')}
+            legacy = bool(columns) and {'id', 'doctor', 'slot', 'owner'} <= columns
+            if columns and not legacy and not {'id', 'doctor_id', 'starts_at'} <= columns:
+                raise ValueError('The appointment database has an unsupported format.')
+            if legacy:
+                backup_path = Path(str(self.database_path) + '.legacy-backup.sqlite3')
+                if not backup_path.exists():
+                    with closing(sqlite3.connect(backup_path)) as backup:
+                        connection.backup(backup)
+                connection.execute('BEGIN IMMEDIATE')
+                connection.execute('ALTER TABLE appointments RENAME TO appointments_legacy')
+                details_exist = connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='appointment_details'"
+                ).fetchone()
+                if details_exist:
+                    connection.execute('ALTER TABLE appointment_details RENAME TO appointment_details_legacy')
             connection.execute('''
                 CREATE TABLE IF NOT EXISTS appointments (
                     id INTEGER PRIMARY KEY,
@@ -73,6 +90,27 @@ class BookingAgent:
                     description TEXT NOT NULL
                 )
             ''')
+            if legacy:
+                migrated_ids = {}
+                for old_id, doctor_id, timestamp in connection.execute(
+                        'SELECT id, doctor, slot FROM appointments_legacy'):
+                    start = datetime.fromisoformat(timestamp)
+                    if start.tzinfo is not None:
+                        start = start.astimezone().replace(tzinfo=None)
+                    timestamp = start.isoformat(timespec='minutes')
+                    connection.execute(
+                        'INSERT INTO appointments (doctor_id, starts_at) VALUES (?, ?) '
+                        'ON CONFLICT (doctor_id, starts_at) DO NOTHING', (doctor_id, timestamp))
+                    new_id = connection.execute(
+                        'SELECT id FROM appointments WHERE doctor_id=? AND starts_at=?',
+                        (doctor_id, timestamp)).fetchone()[0]
+                    migrated_ids[str(old_id)] = new_id
+                if details_exist:
+                    for old_id, name, age, gender, description in connection.execute(
+                            'SELECT appointment_id, name, age, gender, description FROM appointment_details_legacy'):
+                        if str(old_id) in migrated_ids:
+                            connection.execute('INSERT OR IGNORE INTO appointment_details VALUES (?, ?, ?, ?, ?)',
+                                               (migrated_ids[str(old_id)], name, age, gender, description))
 
     def add_shift(self, row):
         name = (row['name'] or '').strip()

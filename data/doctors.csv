@@ -1,7 +1,13 @@
 id,name,department,keywords,years,weekdays,start,end
-d1,Dr. Ethan Lin,Respiratory Medicine,cough|fever|cold|asthma|breathing,18,1|2|3|4|5,09:00,12:00
-d2,Dr. Anna Chen,Gastroenterology,abdominal pain|stomach pain|diarrhea|nausea|gastritis,15,1|3|5,13:00,17:00
-d3,Dr. Marcus Zhou,Neurology,headache|dizziness|migraine,22,2|4|5,09:00,12:00
-d4,Dr. Claire Xu,Dermatology,rash|itch|eczema|allergy|skin,12,1|2|3|4,14:00,17:00
-d5,Dr. Henry Li,General Practice,general|fatigue|fever|pain|discomfort,20,1|2|3|4|5,09:00,17:00
-d6,Dr. Grace Wu,Respiratory Medicine,cough|pneumonia|asthma|fever|breathing,10,2|4|5,13:00,17:00
+d1,Dr. Ethan Lin,Respiratory Medicine,cough|fever|cold|asthma|breathing,18,1|2|3|4|5,08:00,12:00
+d1,Dr. Ethan Lin,Respiratory Medicine,cough|fever|cold|asthma|breathing,18,1|2|3|4|5,13:00,17:00
+d2,Dr. Anna Chen,Gastroenterology,abdominal pain|stomach pain|diarrhea|nausea|gastritis,15,2|3|4|5|6,09:00,13:00
+d2,Dr. Anna Chen,Gastroenterology,abdominal pain|stomach pain|diarrhea|nausea|gastritis,15,2|3|4|5|6,14:00,18:00
+d3,Dr. Marcus Zhou,Neurology,headache|dizziness|migraine,22,1|2|4|5|7,08:00,12:00
+d3,Dr. Marcus Zhou,Neurology,headache|dizziness|migraine,22,1|2|4|5|7,13:00,17:00
+d4,Dr. Claire Xu,Dermatology,rash|itch|eczema|allergy|skin,12,1|2|3|6|7,09:00,13:00
+d4,Dr. Claire Xu,Dermatology,rash|itch|eczema|allergy|skin,12,1|2|3|6|7,14:00,18:00
+d5,Dr. Henry Li,General Practice,general|fatigue|fever|pain|discomfort,20,1|3|4|6|7,08:00,12:00
+d5,Dr. Henry Li,General Practice,general|fatigue|fever|pain|discomfort,20,1|3|4|6|7,13:00,17:00
+d6,Dr. Grace Wu,Respiratory Medicine,cough|pneumonia|asthma|fever|breathing,10,3|4|5|6|7,10:00,14:00
+d6,Dr. Grace Wu,Respiratory Medicine,cough|pneumonia|asthma|fever|breathing,10,3|4|5|6|7,15:00,19:00

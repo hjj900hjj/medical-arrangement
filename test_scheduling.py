@@ -10,6 +10,28 @@ from scheduling import BookingAgent, DESKTOP_DAYS, PatientDetails
 
 
 class SchedulingTests(unittest.TestCase):
+    def test_sample_roster_has_five_eight_hour_days_and_daily_coverage(self):
+        with tempfile.TemporaryDirectory() as folder:
+            agent = BookingAgent(Path(__file__).parent / 'data/doctors.csv',
+                                 Path(folder) / 'roster-check.sqlite3')
+            monday = datetime(2026, 12, 7)
+            covered = set()
+            for doctor_id in agent.doctors:
+                with self.subTest(doctor=doctor_id):
+                    slots = agent.scheduled_slots(doctor_id, monday, 7)
+                    by_day = {}
+                    for slot in slots:
+                        by_day.setdefault(slot.start.date(), []).append(slot)
+                        covered.add(slot.start.isoweekday())
+                    self.assertEqual(len(by_day), 5)
+                    self.assertEqual(len(slots), 80)
+                    for day_slots in by_day.values():
+                        self.assertEqual(len(day_slots), 16)
+                        gaps = [(b.start-a.start).total_seconds()/60
+                                for a,b in zip(day_slots,day_slots[1:])]
+                        self.assertEqual(gaps.count(90), 1)
+            self.assertEqual(covered, set(range(1,8)))
+
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
         self.addCleanup(folder.cleanup)
@@ -54,3 +76,33 @@ class SchedulingTests(unittest.TestCase):
         for fields in [('', 32, 'Male'), ('Test', -1, 'Male'), ('Test', 32, '')]:
             with self.subTest(fields=fields), self.assertRaises(ValueError):
                 PatientDetails(*fields)
+
+    def test_legacy_database_is_backed_up_and_reservations_stay_booked(self):
+        legacy_path = self.database.parent / 'legacy.sqlite3'
+        with closing(sqlite3.connect(legacy_path)) as connection, connection:
+            connection.execute('CREATE TABLE appointments (id TEXT PRIMARY KEY, owner TEXT, doctor TEXT, slot TEXT)')
+            connection.execute('INSERT INTO appointments VALUES (?, ?, ?, ?)',
+                               ('old-reference', 'local-patient', 'd1', '2026-11-16T09:30'))
+            connection.execute('CREATE TABLE appointment_details '
+                               '(appointment_id TEXT PRIMARY KEY, name TEXT, age INTEGER, gender TEXT, description TEXT)')
+            connection.execute('INSERT INTO appointment_details VALUES (?, ?, ?, ?, ?)',
+                               ('old-reference', 'Test Patient', 32, 'Male', 'Example note'))
+        agent = BookingAgent(self.roster, legacy_path)
+        entries = agent.schedule('d1', self.now, DESKTOP_DAYS)
+        self.assertTrue(entries[0][1])
+        self.assertIsNone(agent.book(entries[0][0], self.now))
+        backup_path = Path(str(legacy_path) + '.legacy-backup.sqlite3')
+        self.assertTrue(backup_path.exists())
+        with closing(sqlite3.connect(backup_path)) as connection:
+            self.assertEqual(connection.execute('SELECT id FROM appointments').fetchone()[0], 'old-reference')
+        with closing(sqlite3.connect(legacy_path)) as connection:
+            self.assertEqual(connection.execute('SELECT name FROM appointment_details').fetchone()[0], 'Test Patient')
+        reopened = BookingAgent(self.roster, legacy_path)
+        self.assertEqual(reopened.schedule('d1', self.now, DESKTOP_DAYS), entries)
+
+    def test_legacy_database_without_details_can_be_migrated(self):
+        legacy_path = self.database.parent / 'legacy-no-details.sqlite3'
+        with closing(sqlite3.connect(legacy_path)) as connection, connection:
+            connection.execute('CREATE TABLE appointments (id TEXT PRIMARY KEY, owner TEXT, doctor TEXT, slot TEXT)')
+        agent = BookingAgent(self.roster, legacy_path)
+        self.assertTrue(agent.available_slots('d1', self.now))

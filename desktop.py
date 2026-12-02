@@ -5,11 +5,12 @@ import sqlite3
 import sys
 import tkinter as tk
 from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 from tkinter import messagebox, ttk
 
 from scheduling import BookingAgent, DESKTOP_DAYS, GENDERS, PatientDetails
+from schedule_grid import ScheduleGrid
 from server import LLMError, interview_turn, load_config
 
 
@@ -23,6 +24,18 @@ TEAL = '#136b62'
 OPENING = "Hi, I'm here to help you think through what's going on. What's been bothering you?"
 
 
+def center_dialog(dialog, parent):
+    """Size a completed dialog and position it over the current parent window."""
+    parent.update_idletasks()
+    dialog.update_idletasks()
+    width, height = dialog.winfo_reqwidth(), dialog.winfo_reqheight()
+    x = parent.winfo_rootx() + (parent.winfo_width() - width) // 2
+    y = parent.winfo_rooty() + (parent.winfo_height() - height) // 2
+    dialog.geometry(f'{width}x{height}+{x}+{y}')
+    dialog.deiconify()
+    dialog.lift()
+
+
 class Desktop:
     def __init__(self, root, agent, config_path):
         self.root = root
@@ -34,6 +47,8 @@ class Desktop:
         self.departments = sorted({doctor[1] for doctor in agent.doctors.values() if doctor[1]})
         self.doctor_ids = list(agent.doctors)
         self.rows = {}
+        self.week_offset = 0
+        self.failed_pending = None
         self.root.title('Medical Arrangement')
         self.root.geometry('1220x770')
         self.root.minsize(940, 620)
@@ -49,9 +64,6 @@ class Desktop:
         style.configure('.', font=('Segoe UI', 10), foreground=INK)
         style.configure('Accent.TButton', background=TEAL, foreground=WHITE, padding=(14, 8))
         style.map('Accent.TButton', background=[('disabled', '#a1b0af'), ('active', '#0c534b')])
-        style.configure('Treeview', rowheight=33, background=WHITE, fieldbackground=WHITE)
-        style.configure('Treeview.Heading', font=('Segoe UI Semibold', 10), background='#e7eef0')
-        style.map('Treeview', background=[('selected', '#cce9e3')], foreground=[('selected', INK)])
 
         banner = tk.Frame(self.root, bg='#102e37', padx=26, pady=17)
         banner.pack(fill='x')
@@ -93,6 +105,8 @@ class Desktop:
         self.input.bind('<Return>', lambda _: self.send())
         self.send_button = ttk.Button(composer, text='Send', style='Accent.TButton', command=self.send)
         self.send_button.pack(side='right', padx=(8, 0))
+        self.retry_button = ttk.Button(composer, text='Retry', command=self.retry, state='disabled')
+        self.retry_button.pack(side='right', padx=(8, 0))
         self.chat_status = tk.StringVar()
         tk.Label(parent, textvariable=self.chat_status, bg=WHITE, fg=MUTED,
                  font=('Segoe UI', 10)).pack(anchor='w', pady=(5, 0))
@@ -112,22 +126,20 @@ class Desktop:
         self.doctor.pack(side='left', fill='x', expand=True)
         self.doctor.bind('<<ComboboxSelected>>', lambda _: self.refresh())
 
-        table = tk.Frame(parent, bg=WHITE)
-        table.pack(fill='both', expand=True)
-        columns = ('day', 'time', 'doctor', 'status')
-        self.schedule = ttk.Treeview(table, columns=columns, show='headings', selectmode='browse',
-                                     height=10)
-        for column, width in zip(columns, (125, 56, 140, 81)):
-            self.schedule.heading(column, text=column.capitalize())
-            self.schedule.column(column, width=width, minwidth=50)
-        self.schedule.tag_configure('booked', foreground='#6c7476', background='#f0f2f2')
-        self.schedule.tag_configure('available', foreground=TEAL)
-        scrollbar = ttk.Scrollbar(table, command=self.schedule.yview)
-        scrollbar.pack(side='right', fill='y')
-        self.schedule.configure(yscrollcommand=scrollbar.set)
-        self.schedule.pack(side='left', fill='both', expand=True)
-        self.schedule.bind('<<TreeviewSelect>>', lambda _: self.update_selection())
-        self.schedule.bind('<Double-1>', self.open_selected_row)
+        navigation = tk.Frame(parent, bg=WHITE)
+        navigation.pack(fill='x', pady=(0, 7))
+        self.previous_week = ttk.Button(navigation, text='Previous 7 days', command=lambda: self.change_week(-1))
+        self.previous_week.pack(side='left')
+        self.next_week = ttk.Button(navigation, text='Next 7 days', command=lambda: self.change_week(1))
+        self.next_week.pack(side='right')
+        self.week_label = tk.StringVar()
+        tk.Label(navigation, textvariable=self.week_label, bg=WHITE, fg=INK,
+                 font=('Segoe UI', 10)).pack(expand=True)
+        self.label(parent, '✓ Available   × Booked   — Off duty / past time').pack(anchor='w', pady=(0, 4))
+        self.label(parent, 'Book directly: double-click a green ✓ time.').pack(anchor='w', pady=(0, 3))
+        self.label(parent, 'Numbers count doctors sharing the same time.').pack(anchor='w', pady=(0, 8))
+        self.schedule = ScheduleGrid(parent, self.update_selection, self.booking_form)
+        self.schedule.pack(fill='both', expand=True)
 
         footer = tk.Frame(parent, bg=WHITE)
         footer.pack(fill='x', pady=(10, 0))
@@ -149,32 +161,37 @@ class Desktop:
         self.refresh()
 
     def refresh(self):
-        for item in self.schedule.get_children():
-            self.schedule.delete(item)
-        self.rows.clear()
         index = self.doctor.current()
         doctor_ids = self.filtered_ids[index - 1:index] if index > 0 else self.filtered_ids
         now = datetime.now()
+        start_date = now.date() + timedelta(days=self.week_offset * 7)
+        dates = [start_date + timedelta(days=i) for i in range(7)]
+        self.week_label.set(f'{dates[0]:%b %d} – {dates[-1]:%b %d}')
+        self.previous_week.configure(state='normal' if self.week_offset else 'disabled')
+        self.next_week.configure(state='normal' if self.week_offset == 0 else 'disabled')
         try:
             slots = [entry for key in doctor_ids for entry in self.agent.schedule(key, now, DESKTOP_DAYS)]
         except sqlite3.Error:
+            self.schedule.set_entries([], dates)
+            self.rows = self.schedule.cells
             self.update_selection()
             self.schedule_status.set('Could not read bookings. Try Refresh.')
             return
-        for slot, booked in sorted(slots, key=lambda entry: entry[0].start):
-            status = 'Booked' if booked else 'Available'
-            item = self.schedule.insert('', 'end', values=(
-                slot.start.strftime('%a %b %d'), slot.start.strftime('%H:%M'),
-                self.agent.doctors[slot.doctor_id][0], status), tags=(status.lower(),))
-            self.rows[item] = (slot, booked)
+        self.schedule.set_entries(slots, dates)
+        self.rows = self.schedule.cells
         self.update_selection()
 
+    def change_week(self, direction):
+        self.week_offset = max(0, min(1, self.week_offset + direction))
+        self.schedule.selected = None
+        self.refresh()
+
     def selected_slot(self):
-        selection = self.schedule.selection()
-        return self.rows.get(selection[0]) if selection else None
+        entries = self.schedule.selected_entries()
+        return next((entry for entry in entries if not entry[1]), entries[0] if entries else None)
 
     def shortcuts_blocked(self):
-        return self.urgent or self.send_button.instate(['disabled'])
+        return self.urgent
 
     def update_selection(self):
         selected = self.selected_slot()
@@ -183,16 +200,23 @@ class Desktop:
         if self.urgent:
             text = 'Seek local emergency care immediately.'
         elif not self.rows:
-            text = 'No upcoming shifts for this selection.'
+            text = 'No appointments this week. Try another doctor or week.'
         elif selected and selected[1]:
             text = 'This time is already booked.'
+        elif selected:
+            entries = self.schedule.selected_entries()
+            available = sum(not booked for _, booked in entries)
+            slot = selected[0]
+            text = f'{slot.start:%a %b %d, %H:%M} · {available} available'
+        elif self.schedule.selected:
+            day, clock = self.schedule.selected
+            if datetime.combine(day, clock) <= datetime.now():
+                text = 'This time has passed. Choose a future green ✓ time.'
+            else:
+                text = 'Not on duty at this time. Choose a green ✓ time.'
         else:
-            text = 'Choose an available time.'
+            text = 'Double-click a green ✓ time to book. No chat required.'
         self.schedule_status.set(text)
-
-    def open_selected_row(self, event):
-        if self.schedule.identify_row(event.y):
-            self.booking_form()
 
     def add_message(self, speaker, message):
         self.chat.configure(state='normal')
@@ -213,10 +237,28 @@ class Desktop:
         except LLMError as error:
             self.chat_status.set(str(error))
             return
+        pending = self.messages + [{'role': 'user', 'content': message}]
+        self.messages = pending
+        self.add_message('You', message)
+        self.input.delete(0, 'end')
+        self.start_request(pending, config)
+
+    def retry(self):
+        if self.send_button.instate(['disabled']) or self.failed_pending is None:
+            return
+        try:
+            config = load_config(self.config_path)
+        except LLMError as error:
+            self.chat_status.set(str(error))
+            return
+        self.start_request(self.failed_pending, config)
+
+    def start_request(self, pending, config):
+        self.failed_pending = None
+        self.retry_button.configure(state='disabled')
         self.chat_status.set('Assistant is replying…')
         self.send_button.configure(state='disabled')
         self.update_selection()
-        pending = self.messages + [{'role': 'user', 'content': message}]
         future = self.pool.submit(interview_turn, pending, config, departments=self.departments)
         self.root.after(75, self.receive, future, pending)
 
@@ -228,12 +270,17 @@ class Desktop:
         try:
             result = future.result()
         except LLMError as error:
-            self.chat_status.set(f'{error} Press Send to retry.')
+            self.failed_pending = pending
+            self.retry_button.configure(state='normal')
+            self.chat_status.set(f'{error} Click Retry to resend this message.')
             self.update_selection()
             return
-        self.add_message('You', pending[-1]['content'])
-        if self.input.get().strip() == pending[-1]['content']:
-            self.input.delete(0, 'end')
+        except Exception:
+            self.failed_pending = pending
+            self.retry_button.configure(state='normal')
+            self.chat_status.set('Could not get a reply. Click Retry to try again.')
+            self.update_selection()
+            return
         self.add_message('Assistant', result['reply'])
         self.messages = pending + [{'role': 'assistant', 'content': result['reply']}]
         self.chat_status.set('')
@@ -251,19 +298,57 @@ class Desktop:
         self.update_selection()
 
     def booking_form(self):
+        # Refresh just before opening: keep expired or newly booked times out of the form.
+        self.refresh()
         selected = self.selected_slot()
         if not selected or selected[1] or self.shortcuts_blocked():
             return
-        self.root.wait_window(BookingForm(self, selected[0]))
+        available = [slot for slot, booked in self.schedule.selected_entries() if not booked]
+        if len(available) > 1:
+            self.root.wait_window(DoctorChoice(self, available))
+        else:
+            self.root.wait_window(BookingForm(self, selected[0]))
 
     def close(self):
         self.pool.shutdown(wait=False, cancel_futures=True)
         self.root.destroy()
 
 
+class DoctorChoice(tk.Toplevel):
+    """Choose the specific doctor before booking a shared grid time."""
+    def __init__(self, desktop, slots):
+        super().__init__(desktop.root, bg=WHITE)
+        self.withdraw()
+        self.title('Choose a doctor')
+        self.transient(desktop.root)
+        self.resizable(False, False)
+        frame = tk.Frame(self, bg=WHITE, padx=22, pady=18)
+        frame.pack(fill='both', expand=True)
+        desktop.label(frame, 'Choose a doctor', 18, INK).pack(anchor='w')
+        desktop.label(frame, f'{slots[0].start:%A, %B %d at %H:%M}').pack(anchor='w', pady=(4, 10))
+        choice = ttk.Combobox(frame, state='readonly', width=38,
+                              values=[f'{desktop.agent.doctors[s.doctor_id][0]} · '
+                                      f'{desktop.agent.doctors[s.doctor_id][1]}' for s in slots])
+        choice.current(0)
+        choice.pack(fill='x', pady=(0, 14))
+
+        def proceed():
+            slot = slots[choice.current()]
+            self.destroy()
+            desktop.root.wait_window(BookingForm(desktop, slot))
+
+        ttk.Button(frame, text='Continue', style='Accent.TButton', command=proceed).pack(side='right')
+        ttk.Button(frame, text='Cancel', command=self.destroy).pack(side='right', padx=8)
+        self.bind('<Escape>', lambda _: self.destroy())
+        center_dialog(self, desktop.root)
+        self.grab_set()
+        choice.focus_set()
+
+
 class BookingForm(tk.Toplevel):
     def __init__(self, desktop, slot):
         super().__init__(desktop.root, bg=WHITE)
+        self.withdraw()
         self.desktop = desktop
         self.slot = slot
         self.title('Confirm appointment')
@@ -289,6 +374,7 @@ class BookingForm(tk.Toplevel):
                    command=self.confirm).pack(side='right')
         ttk.Button(buttons, text='Cancel', command=self.destroy).pack(side='right', padx=7)
         self.bind('<Escape>', lambda _: self.destroy())
+        center_dialog(self, desktop.root)
         self.grab_set()
         self.name.focus_set()
 
